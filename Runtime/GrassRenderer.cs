@@ -38,6 +38,18 @@ namespace GrassSystem
         [System.NonSerialized]
         private List<GrassData> grassData = new List<GrassData>();
         
+        [System.NonSerialized]
+        private bool grassDataBorrowed;
+
+        #if UNITY_EDITOR
+        public static bool EditorUseSwitchDataPath;
+        private static bool UseSwitchDataPath => EditorUseSwitchDataPath && Application.isPlaying;
+        #elif UNITY_SWITCH
+        private static bool UseSwitchDataPath => true;
+        #else
+        private static bool UseSwitchDataPath => false;
+        #endif
+
         // Legacy: preserves embedded data from scenes saved before the NonSerialized change.
         // Unity deserializes existing scene data into this field via FormerlySerializedAs.
         // OnAfterDeserialize migrates it to the runtime grassData field, then clears it.
@@ -106,15 +118,22 @@ namespace GrassSystem
         
         public List<GrassData> GrassDataList
         {
-            get => grassData;
+            get
+            {
+                DetachGrassData();
+                return grassData;
+            }
             set
             {
                 grassData = value;
+                grassDataBorrowed = false;
                 externalDataDirty = true;
                 if (isInitialized) RebuildBuffers();
             }
         }
         
+        public int InstanceCount => grassData?.Count ?? 0;
+
         public int VisibleGrassCount => lastVisibleCount;
         public GrassDecalBakeAsset BakedDecalAsset => bakedDecalAsset;
         public bool HasUnsavedExternalChanges => externalDataDirty;
@@ -142,7 +161,7 @@ namespace GrassSystem
             if (grassData.Count == 0 && externalDataAsset != null && externalDataAsset.InstanceCount > 0)
             {
                 Debug.Log($"GrassRenderer: Recovering {externalDataAsset.InstanceCount:N0} instances from external asset.", this);
-                grassData = externalDataAsset.LoadData();
+                LoadExternalData();
             }
             
             if (grassData.Count > 0)
@@ -290,7 +309,7 @@ namespace GrassSystem
         
         public void ClearGrass()
         {
-            grassData.Clear();
+            ClearLocalGrassData();
             externalDataDirty = true;
             Cleanup();
         }
@@ -298,6 +317,42 @@ namespace GrassSystem
         public void MarkExternalDataDirty()
         {
             externalDataDirty = true;
+        }
+
+        private void LoadExternalData()
+        {
+            if (UseSwitchDataPath)
+            {
+                grassData = externalDataAsset.GrassInstances ?? new List<GrassData>();
+                grassDataBorrowed = true;
+            }
+            else
+            {
+                grassData = externalDataAsset.LoadData();
+                grassDataBorrowed = false;
+            }
+        }
+
+        private void DetachGrassData()
+        {
+            if (!grassDataBorrowed)
+                return;
+
+            grassData = new List<GrassData>(grassData);
+            grassDataBorrowed = false;
+        }
+
+        private void ClearLocalGrassData()
+        {
+            if (grassDataBorrowed)
+            {
+                grassData = new List<GrassData>();
+                grassDataBorrowed = false;
+            }
+            else
+            {
+                grassData.Clear();
+            }
         }
         
         // ========================================
@@ -330,7 +385,7 @@ namespace GrassSystem
             }
             
             int clearedCount = grassData.Count;
-            grassData.Clear();
+            ClearLocalGrassData();
             
             Debug.Log($"GrassRenderer: Cleared {clearedCount:N0} embedded instances. Data is safely stored in {externalDataAsset.name}.", this);
             return true;
@@ -352,6 +407,12 @@ namespace GrassSystem
             if (!force && !externalDataDirty)
                 return false;
             
+            if (grassDataBorrowed)
+            {
+                externalDataDirty = false;
+                return true;
+            }
+
             string sceneName = gameObject.scene.name;
             // Save both data and settings reference for proper restoration
             externalDataAsset.SaveData(grassData, sceneName, settings);
@@ -385,7 +446,7 @@ namespace GrassSystem
                 }
                 
                 // Load data and force full reinitialization
-                grassData = externalDataAsset.LoadData();
+                LoadExternalData();
                 externalDataDirty = false;
                 
                 Cleanup();
@@ -453,7 +514,7 @@ namespace GrassSystem
             {
                 // Load from external asset (preferred)
                 // This handles both fresh loads AND prefab instantiation where embedded data was cleared
-                grassData = externalDataAsset.LoadData();
+                LoadExternalData();
                 LogEvent($"Loaded {grassData.Count:N0} instances from external asset");
                 Initialize();
             }
@@ -466,7 +527,7 @@ namespace GrassSystem
             {
                 // OnAfterDeserialize marked for reload but asset was empty at that time
                 // Try loading again now - asset might be ready
-                grassData = externalDataAsset.LoadData();
+                LoadExternalData();
                 if (grassData.Count > 0)
                 {
                     LogEvent($"Deferred load: {grassData.Count:N0} instances from external asset");
@@ -575,7 +636,7 @@ namespace GrassSystem
                     Cleanup();
                     
                     // Clear embedded data - scene file will be small
-                    grassData.Clear();
+                    ClearLocalGrassData();
                     
                     // Note: Data will be reloaded from external asset when scene opens (OnSceneSaved)
                 }
@@ -708,7 +769,7 @@ namespace GrassSystem
                     }
                 }
 
-                grassData = externalDataAsset.LoadData();
+                LoadExternalData();
                 if (grassData.Count > 0)
                 {
                     LogEvent($"Deferred load SUCCESS: {grassData.Count:N0} instances (attempt {deferredLoadRetries})");
@@ -829,10 +890,11 @@ namespace GrassSystem
             // === CHECK 1: Try loading from external asset ===
             if (grassData.Count == 0 && externalDataAsset != null)
             {
-                var loaded = externalDataAsset.LoadData();
-                if (loaded.Count > 0)
+                var loaded = UseSwitchDataPath ? externalDataAsset.GrassInstances : externalDataAsset.LoadData();
+                if (loaded != null && loaded.Count > 0)
                 {
                     grassData = loaded;
+                    grassDataBorrowed = UseSwitchDataPath;
                     LogEvent($"Failsafe: Loaded {grassData.Count:N0} instances from external asset (attempt {recoveryAttemptCount})");
                 }
             }
@@ -1384,6 +1446,7 @@ namespace GrassSystem
             if (_embeddedGrassDataLegacy != null && _embeddedGrassDataLegacy.Count > 0)
             {
                 grassData = _embeddedGrassDataLegacy;
+                grassDataBorrowed = false;
                 _embeddedGrassDataLegacy = new List<GrassData>(); // Clear legacy to free serialization weight
                 needsReinitAfterDeserialize = true;
             }

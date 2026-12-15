@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Brendo Otavio Carvalho de Matos. All rights reserved.
 
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using GrassSystem;
@@ -48,6 +49,18 @@ namespace GrassSystem.Consoles
         [System.NonSerialized]
         private GrassDataConsole[] grassData = System.Array.Empty<GrassDataConsole>();
 
+        [System.NonSerialized]
+        private bool grassDataBorrowed;
+
+#if UNITY_EDITOR
+        public static bool EditorUseSwitchDataPath;
+        private static bool UseSwitchDataPath => EditorUseSwitchDataPath && Application.isPlaying;
+#elif UNITY_SWITCH
+        private static bool UseSwitchDataPath => true;
+#else
+        private static bool UseSwitchDataPath => false;
+#endif
+
         private ComputeBuffer sourceBuffer;
         private ComputeBuffer visibleBuffer;
         private GraphicsBuffer argsBuffer;
@@ -55,6 +68,7 @@ namespace GrassSystem.Consoles
         private ComputeShader cullingShaderInstance;
         private int cullingKernel;
         private const int THREAD_GROUP_SIZE = 128;
+        private const int UPLOAD_CHUNK = 16384;
 
         private Bounds renderBounds;
         private readonly uint[] argsReset = new uint[5] { 0, 0, 0, 0, 0 };
@@ -111,10 +125,15 @@ namespace GrassSystem.Consoles
 
         public GrassDataConsole[] GrassDataArray
         {
-            get => grassData;
+            get
+            {
+                DetachGrassData();
+                return grassData;
+            }
             set
             {
                 grassData = value ?? System.Array.Empty<GrassDataConsole>();
+                grassDataBorrowed = false;
                 if (isInitialized) RebuildBuffers();
             }
         }
@@ -238,6 +257,83 @@ namespace GrassSystem.Consoles
             return kept.Count > 0 ? kept.ToArray() : grassData;
         }
 
+        private static bool KeepInstance(int index, float keep)
+        {
+            uint h = (uint)index;
+            h = (h ^ 61u) ^ (h >> 16);
+            h *= 9u;
+            h ^= h >> 4;
+            h *= 0x27d4eb2du;
+            h ^= h >> 15;
+            return h * (1f / 4294967295f) <= keep;
+        }
+
+        private int CountKeptInstances(float keep)
+        {
+            int kept = 0;
+            for (int i = 0; i < grassData.Length; i++)
+            {
+                if (KeepInstance(i, keep))
+                    kept++;
+            }
+            return kept;
+        }
+
+        private void UploadKeptInstances(float keep)
+        {
+            var chunk = new NativeArray<GrassDataConsole>(Mathf.Min(UPLOAD_CHUNK, activeInstanceCount), Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            try
+            {
+                int filled = 0;
+                int written = 0;
+                for (int i = 0; i < grassData.Length; i++)
+                {
+                    if (!KeepInstance(i, keep))
+                        continue;
+
+                    chunk[filled++] = grassData[i];
+                    if (filled == chunk.Length)
+                    {
+                        sourceBuffer.SetData(chunk, 0, written, filled);
+                        written += filled;
+                        filled = 0;
+                    }
+                }
+
+                if (filled > 0)
+                    sourceBuffer.SetData(chunk, 0, written, filled);
+            }
+            finally
+            {
+                chunk.Dispose();
+            }
+        }
+
+        private void LoadAssetData()
+        {
+            if (UseSwitchDataPath)
+            {
+                grassData = dataAsset.GrassInstances ?? System.Array.Empty<GrassDataConsole>();
+                grassDataBorrowed = true;
+            }
+            else
+            {
+                grassData = dataAsset.LoadData();
+                grassDataBorrowed = false;
+            }
+        }
+
+        private void DetachGrassData()
+        {
+            if (!grassDataBorrowed)
+                return;
+
+            var copy = new GrassDataConsole[grassData.Length];
+            System.Array.Copy(grassData, copy, grassData.Length);
+            grassData = copy;
+            grassDataBorrowed = false;
+        }
+
         private Mesh ResolveActiveMesh()
         {
             if (settings == null) return null;
@@ -262,7 +358,7 @@ namespace GrassSystem.Consoles
             if (grassData.Length == 0 && dataAsset != null && dataAsset.InstanceCount > 0)
             {
                 Debug.Log($"GrassRendererConsole: Recovering {dataAsset.InstanceCount:N0} instances from data asset.", this);
-                grassData = dataAsset.LoadData();
+                LoadAssetData();
             }
 
             if (grassData.Length > 0)
@@ -302,6 +398,7 @@ namespace GrassSystem.Consoles
         public void ClearGrass()
         {
             grassData = System.Array.Empty<GrassDataConsole>();
+            grassDataBorrowed = false;
             Cleanup();
         }
 
@@ -313,7 +410,7 @@ namespace GrassSystem.Consoles
                 return false;
             }
 
-            grassData = dataAsset.LoadData();
+            LoadAssetData();
             Cleanup();
             if (grassData.Length > 0)
                 Initialize();
@@ -335,7 +432,7 @@ namespace GrassSystem.Consoles
 
             if (dataAsset != null && dataAsset.InstanceCount > 0)
             {
-                grassData = dataAsset.LoadData();
+                LoadAssetData();
                 Initialize();
             }
             else if (grassData.Length > 0)
@@ -536,9 +633,12 @@ namespace GrassSystem.Consoles
 
             if (grassData.Length == 0 && dataAsset != null)
             {
-                var loaded = dataAsset.LoadData();
-                if (loaded.Length > 0)
+                var loaded = UseSwitchDataPath ? dataAsset.GrassInstances : dataAsset.LoadData();
+                if (loaded != null && loaded.Length > 0)
+                {
                     grassData = loaded;
+                    grassDataBorrowed = UseSwitchDataPath;
+                }
             }
 
             if (grassData.Length > 0)
@@ -587,8 +687,19 @@ namespace GrassSystem.Consoles
 
             try
             {
-                GrassDataConsole[] uploadData = BuildUploadData();
-                activeInstanceCount = uploadData.Length;
+                GrassDataConsole[] uploadData = null;
+                float keep = 1f;
+                if (UseSwitchDataPath)
+                {
+                    keep = Mathf.Clamp01(EffectiveInstanceDensity);
+                    int keptCount = keep < 1f ? CountKeptInstances(keep) : grassData.Length;
+                    activeInstanceCount = keptCount > 0 ? keptCount : grassData.Length;
+                }
+                else
+                {
+                    uploadData = BuildUploadData();
+                    activeInstanceCount = uploadData.Length;
+                }
                 lastAppliedDensity = EffectiveInstanceDensity;
                 lastSeenDensity = lastAppliedDensity;
                 densityChangeTime = -1f;
@@ -599,7 +710,12 @@ namespace GrassSystem.Consoles
                     Debug.LogError("GrassRendererConsole: Failed to create sourceBuffer!", this);
                     return;
                 }
-                sourceBuffer.SetData(uploadData);
+                if (uploadData != null)
+                    sourceBuffer.SetData(uploadData);
+                else if (activeInstanceCount < grassData.Length)
+                    UploadKeptInstances(keep);
+                else
+                    sourceBuffer.SetData(grassData);
 
                 visibleBuffer = new ComputeBuffer(activeInstanceCount, GrassDrawData.Stride, ComputeBufferType.Append);
                 if (visibleBuffer == null || !visibleBuffer.IsValid())

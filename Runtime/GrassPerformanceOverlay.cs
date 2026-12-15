@@ -149,9 +149,9 @@ namespace GrassSystem
                 fpsUpdateTimer = 0f;
             }
             
-            if (grassRenderer != null && grassRenderer.GrassDataList != null)
+            if (grassRenderer != null)
             {
-                totalGrassCount = grassRenderer.GrassDataList.Count;
+                totalGrassCount = grassRenderer.InstanceCount;
                 visibleGrassCount = grassRenderer.VisibleGrassCount;
             }
         }
