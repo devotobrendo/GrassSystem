@@ -14,6 +14,7 @@ namespace GrassSystem.Consoles.Editor
 
         private SerializedProperty propSettings;
         private SerializedProperty propDataAsset;
+        private SerializedProperty propSwitchData;
         private SerializedProperty propBakedDecalAsset;
         private SerializedProperty propFarKeepFraction;
         private SerializedProperty propThinStartDistance;
@@ -74,6 +75,7 @@ namespace GrassSystem.Consoles.Editor
             console = (GrassRendererConsole)target;
             propSettings = serializedObject.FindProperty("settings");
             propDataAsset = serializedObject.FindProperty("dataAsset");
+            propSwitchData = serializedObject.FindProperty("switchData");
             propBakedDecalAsset = serializedObject.FindProperty("bakedDecalAsset");
             propFarKeepFraction = serializedObject.FindProperty("farKeepFraction");
             propThinStartDistance = serializedObject.FindProperty("thinStartDistance");
@@ -216,6 +218,7 @@ namespace GrassSystem.Consoles.Editor
             EditorGUI.indentLevel++;
             EditorGUILayout.PropertyField(propSettings);
             EditorGUILayout.PropertyField(propDataAsset);
+            EditorGUILayout.PropertyField(propSwitchData);
             EditorGUILayout.PropertyField(propBakedDecalAsset);
             EditorGUILayout.Space();
             using (new EditorGUILayout.HorizontalScope())

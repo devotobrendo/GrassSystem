@@ -252,7 +252,7 @@ namespace GrassSystem.Consoles.Editor
                 slimData = ScriptableObject.CreateInstance<GrassDataConsoleAsset>();
                 AssetDatabase.CreateAsset(slimData, consoleDataPath);
             }
-            GrassConsoleDataBakeService.Bake(source, sceneName, originAssetPath, slimData);
+            TextAsset switchBinary = GrassConsoleDataBakeService.Bake(source, sceneName, originAssetPath, slimData);
 
             Scene scene = renderer.gameObject.scene;
             string legacyConsoleName = $"{renderer.gameObject.name}_Console";
@@ -294,6 +294,7 @@ namespace GrassSystem.Consoles.Editor
             Undo.RecordObject(console, "Migrate Grass To Console");
             console.settings = consoleSettings;
             console.dataAsset = slimData;
+            console.switchData = switchBinary;
             if (decalForConsole != null)
                 console.SetBakedDecalAsset(decalForConsole);
             if (console.profileSet == null && existingSet != null)

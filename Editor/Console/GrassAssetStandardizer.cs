@@ -217,6 +217,18 @@ namespace GrassSystem.Consoles.Editor
                 {
                     result.moved++;
                     GrassSceneDependencyIndex.RewritePath(entry.assetPath, entry.targetPath);
+
+                    string bytesSourcePath = Path.ChangeExtension(entry.assetPath, ".bytes");
+                    if (AssetDatabase.LoadMainAssetAtPath(bytesSourcePath) != null)
+                    {
+                        string bytesTargetPath = Path.ChangeExtension(entry.targetPath, ".bytes");
+                        string bytesErr = AssetDatabase.MoveAsset(bytesSourcePath, bytesTargetPath);
+                        if (!string.IsNullOrEmpty(bytesErr))
+                            result.notes.Add($"switch binary move failed for {Path.GetFileName(entry.assetPath)}: {bytesErr}");
+                        else
+                            GrassSceneDependencyIndex.RewritePath(bytesSourcePath, bytesTargetPath);
+                    }
+
                     entry.assetPath = entry.targetPath;
                     entry.status = StatusAlreadyStandard;
                 }

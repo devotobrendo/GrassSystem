@@ -21,6 +21,8 @@ namespace GrassSystem.Consoles
         [Header("Slim Data Source")]
         [Tooltip("Baked slim grass data asset (position + widthHeight only). Generate via Tools/Grass System/Convert to Console (Slim).")]
         public GrassDataConsoleAsset dataAsset;
+        [Tooltip("Raw binary dump of the same instances (20 bytes each). On Switch this is read straight from native memory with TextAsset.GetData<T>, so no managed array is ever materialized. Generated/wired by Tools/Grass System/Rebuild Switch Binaries (All), or by the bake/migrate tools. If missing or the wrong size, the Switch path falls back to borrowing dataAsset's array.")]
+        public TextAsset switchData;
 
         [Header("Baked Decals")]
         [Tooltip("Optional baked decal asset applied automatically whenever this renderer rebuilds its material.")]
@@ -128,6 +130,12 @@ namespace GrassSystem.Consoles
             get
             {
                 DetachGrassData();
+                if (grassData.Length > 0)
+                    return grassData;
+
+                if (UseSwitchDataPath && TryGetSwitchView(out NativeArray<GrassDataConsole> view) && view.Length > 0)
+                    return view.ToArray();
+
                 return grassData;
             }
             set
@@ -139,7 +147,15 @@ namespace GrassSystem.Consoles
         }
 
         public int TotalGrassCount => activeInstanceCount > 0 ? activeInstanceCount : grassData.Length;
-        public int BakedInstanceCount => grassData.Length;
+
+        public int BakedInstanceCount
+        {
+            get
+            {
+                if (grassData.Length > 0) return grassData.Length;
+                return UseSwitchDataPath && TryGetSwitchView(out NativeArray<GrassDataConsole> view) ? view.Length : 0;
+            }
+        }
         public int VisibleGrassCount => lastVisibleCount;
         public GrassDecalBakeAsset BakedDecalAsset => bakedDecalAsset;
         public Material MaterialInstance => materialInstance;
@@ -268,10 +284,10 @@ namespace GrassSystem.Consoles
             return h * (1f / 4294967295f) <= keep;
         }
 
-        private int CountKeptInstances(float keep)
+        private static int CountKeptInstances(int length, float keep)
         {
             int kept = 0;
-            for (int i = 0; i < grassData.Length; i++)
+            for (int i = 0; i < length; i++)
             {
                 if (KeepInstance(i, keep))
                     kept++;
@@ -307,6 +323,50 @@ namespace GrassSystem.Consoles
             {
                 chunk.Dispose();
             }
+        }
+
+        private void UploadKeptInstancesFromView(NativeArray<GrassDataConsole> view, float keep)
+        {
+            var chunk = new NativeArray<GrassDataConsole>(Mathf.Min(UPLOAD_CHUNK, activeInstanceCount), Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            try
+            {
+                int filled = 0;
+                int written = 0;
+                for (int i = 0; i < view.Length; i++)
+                {
+                    if (!KeepInstance(i, keep))
+                        continue;
+
+                    chunk[filled++] = view[i];
+                    if (filled == chunk.Length)
+                    {
+                        sourceBuffer.SetData(chunk, 0, written, filled);
+                        written += filled;
+                        filled = 0;
+                    }
+                }
+
+                if (filled > 0)
+                    sourceBuffer.SetData(chunk, 0, written, filled);
+            }
+            finally
+            {
+                chunk.Dispose();
+            }
+        }
+
+        private bool TryGetSwitchView(out NativeArray<GrassDataConsole> view)
+        {
+            view = default;
+            if (switchData == null)
+                return false;
+
+            long dataSize = switchData.dataSize;
+            if (dataSize <= 0 || dataSize % GrassDataConsole.Stride != 0)
+                return false;
+
+            view = switchData.GetData<GrassDataConsole>();
+            return view.IsCreated && view.Length > 0;
         }
 
         private void LoadAssetData()
@@ -355,16 +415,18 @@ namespace GrassSystem.Consoles
         {
             Cleanup();
 
-            if (grassData.Length == 0 && dataAsset != null && dataAsset.InstanceCount > 0)
+            bool hasNativeSwitchSource = UseSwitchDataPath && switchData != null;
+
+            if (!hasNativeSwitchSource && grassData.Length == 0 && dataAsset != null && dataAsset.InstanceCount > 0)
             {
                 Debug.Log($"GrassRendererConsole: Recovering {dataAsset.InstanceCount:N0} instances from data asset.", this);
                 LoadAssetData();
             }
 
-            if (grassData.Length > 0)
+            if (hasNativeSwitchSource || grassData.Length > 0)
                 Initialize();
 
-            Debug.Log($"GrassRendererConsole: Reinitialized. instances={grassData.Length}, isInitialized={isInitialized}", this);
+            Debug.Log($"GrassRendererConsole: Reinitialized. instances={TotalGrassCount}, isInitialized={isInitialized}", this);
         }
 
         public void MarkMaterialDirty()
@@ -391,7 +453,7 @@ namespace GrassSystem.Consoles
         public void RebuildBuffers()
         {
             Cleanup();
-            if (grassData.Length > 0)
+            if ((UseSwitchDataPath && switchData != null) || grassData.Length > 0)
                 Initialize();
         }
 
@@ -430,7 +492,13 @@ namespace GrassSystem.Consoles
             if (!GrassConsoleDebug.ActiveRenderers.Contains(this))
                 GrassConsoleDebug.ActiveRenderers.Add(this);
 
-            if (dataAsset != null && dataAsset.InstanceCount > 0)
+            bool hasNativeSwitchSource = UseSwitchDataPath && switchData != null;
+
+            if (hasNativeSwitchSource)
+            {
+                Initialize();
+            }
+            else if (dataAsset != null && dataAsset.InstanceCount > 0)
             {
                 LoadAssetData();
                 Initialize();
@@ -574,7 +642,7 @@ namespace GrassSystem.Consoles
                 return;
             }
 
-            if (grassData.Length == 0)
+            if (activeInstanceCount == 0)
                 return;
 
 #if UNITY_EDITOR
@@ -631,7 +699,9 @@ namespace GrassSystem.Consoles
             lastRecoveryAttemptTime = Time.realtimeSinceStartup;
             recoveryAttemptCount++;
 
-            if (grassData.Length == 0 && dataAsset != null)
+            bool hasNativeSwitchSource = UseSwitchDataPath && switchData != null;
+
+            if (!hasNativeSwitchSource && grassData.Length == 0 && dataAsset != null)
             {
                 var loaded = UseSwitchDataPath ? dataAsset.GrassInstances : dataAsset.LoadData();
                 if (loaded != null && loaded.Length > 0)
@@ -641,7 +711,7 @@ namespace GrassSystem.Consoles
                 }
             }
 
-            if (grassData.Length > 0)
+            if (hasNativeSwitchSource || grassData.Length > 0)
             {
                 if (!settings.Validate(out string error))
                 {
@@ -654,7 +724,7 @@ namespace GrassSystem.Consoles
 
                 if (isInitialized)
                 {
-                    Debug.Log($"GrassRendererConsole: Auto-recovered. {grassData.Length:N0} instances loaded (attempt {recoveryAttemptCount})", this);
+                    Debug.Log($"GrassRendererConsole: Auto-recovered. {TotalGrassCount:N0} instances loaded (attempt {recoveryAttemptCount})", this);
                     recoveryAttemptCount = 0;
                 }
             }
@@ -682,23 +752,40 @@ namespace GrassSystem.Consoles
                 return;
             }
 
-            if (grassData.Length == 0)
+            NativeArray<GrassDataConsole> switchView = default;
+            bool useNativeSwitch = UseSwitchDataPath && TryGetSwitchView(out switchView);
+
+            if (!useNativeSwitch && UseSwitchDataPath && grassData.Length == 0 && dataAsset != null && dataAsset.InstanceCount > 0)
+                LoadAssetData();
+
+            if (!useNativeSwitch && grassData.Length == 0)
                 return;
 
             try
             {
                 GrassDataConsole[] uploadData = null;
                 float keep = 1f;
-                if (UseSwitchDataPath)
+                int sourceLength;
+
+                if (useNativeSwitch)
                 {
+                    sourceLength = switchView.Length;
                     keep = Mathf.Clamp01(EffectiveInstanceDensity);
-                    int keptCount = keep < 1f ? CountKeptInstances(keep) : grassData.Length;
-                    activeInstanceCount = keptCount > 0 ? keptCount : grassData.Length;
+                    int keptCount = keep < 1f ? CountKeptInstances(sourceLength, keep) : sourceLength;
+                    activeInstanceCount = keptCount > 0 ? keptCount : sourceLength;
+                }
+                else if (UseSwitchDataPath)
+                {
+                    sourceLength = grassData.Length;
+                    keep = Mathf.Clamp01(EffectiveInstanceDensity);
+                    int keptCount = keep < 1f ? CountKeptInstances(sourceLength, keep) : sourceLength;
+                    activeInstanceCount = keptCount > 0 ? keptCount : sourceLength;
                 }
                 else
                 {
                     uploadData = BuildUploadData();
                     activeInstanceCount = uploadData.Length;
+                    sourceLength = grassData.Length;
                 }
                 lastAppliedDensity = EffectiveInstanceDensity;
                 lastSeenDensity = lastAppliedDensity;
@@ -712,7 +799,14 @@ namespace GrassSystem.Consoles
                 }
                 if (uploadData != null)
                     sourceBuffer.SetData(uploadData);
-                else if (activeInstanceCount < grassData.Length)
+                else if (useNativeSwitch)
+                {
+                    if (activeInstanceCount < sourceLength)
+                        UploadKeptInstancesFromView(switchView, keep);
+                    else
+                        sourceBuffer.SetData(switchView, 0, 0, switchView.Length);
+                }
+                else if (activeInstanceCount < sourceLength)
                     UploadKeptInstances(keep);
                 else
                     sourceBuffer.SetData(grassData);
@@ -755,7 +849,10 @@ namespace GrassSystem.Consoles
                 materialInstance.SetBuffer(PropGrassBuffer, visibleBuffer);
 
                 ApplySettingsToMaterial();
-                UpdateBounds();
+                if (useNativeSwitch)
+                    UpdateBoundsFromView(switchView);
+                else
+                    UpdateBounds();
 
                 lastAppliedMode = EffectiveGrassMode;
                 isInitialized = true;
@@ -911,6 +1008,20 @@ namespace GrassSystem.Consoles
             renderBounds = new Bounds(grassData[0].position, Vector3.one);
             for (int i = 0; i < grassData.Length; i++)
                 renderBounds.Encapsulate(grassData[i].position);
+            renderBounds.Expand(settings.maxHeight * 2);
+        }
+
+        private void UpdateBoundsFromView(NativeArray<GrassDataConsole> view)
+        {
+            if (view.Length == 0)
+            {
+                renderBounds = new Bounds(transform.position, Vector3.one * 100);
+                return;
+            }
+
+            renderBounds = new Bounds(view[0].position, Vector3.one);
+            for (int i = 0; i < view.Length; i++)
+                renderBounds.Encapsulate(view[i].position);
             renderBounds.Expand(settings.maxHeight * 2);
         }
 

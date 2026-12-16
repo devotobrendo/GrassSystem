@@ -122,7 +122,7 @@ namespace GrassSystem.Consoles.Editor
             if (targetAsset == null)
                 return;
 
-            GrassConsoleDataBakeService.Bake(source, sceneName, originAssetPath, targetAsset);
+            TextAsset switchBinary = GrassConsoleDataBakeService.Bake(source, sceneName, originAssetPath, targetAsset);
             AssetDatabase.Refresh();
 
             string savedPath = AssetDatabase.GetAssetPath(targetAsset);
@@ -132,6 +132,7 @@ namespace GrassSystem.Consoles.Editor
             {
                 Undo.RecordObject(targetRenderer, "Wire Console Grass Data Asset");
                 targetRenderer.dataAsset = targetAsset;
+                targetRenderer.switchData = switchBinary;
                 EditorUtility.SetDirty(targetRenderer);
             }
 
