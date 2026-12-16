@@ -642,7 +642,7 @@ namespace GrassSystem.Consoles
                 return;
             }
 
-            if (activeInstanceCount == 0)
+            if (UseSwitchDataPath ? activeInstanceCount == 0 : grassData.Length == 0)
                 return;
 
 #if UNITY_EDITOR
